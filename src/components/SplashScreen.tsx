@@ -35,17 +35,17 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
           className="absolute -top-4 w-44 h-44 sm:w-48 sm:h-48 rounded-full bg-[#1453B8]/20 pointer-events-none"
         />
 
-        {/* GIF Container Card */}
+        {/* Frameless Animated Emblem */}
         <motion.div
           initial={{ opacity: 0, scale: 0.86, y: 12 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-          className="relative w-36 h-36 sm:w-40 sm:h-40 rounded-3xl bg-white border border-[#D2DCEB] shadow-md flex items-center justify-center p-3"
+          className="relative flex items-center justify-center"
         >
           <img
             src="/assets/aistudio/splash_602a46cb.gif"
             alt="AgroCares AI animated emblem"
-            className="w-28 h-28 sm:w-32 sm:h-32 object-contain"
+            className="w-32 h-32 sm:w-36 sm:h-36 object-contain mix-blend-multiply"
           />
         </motion.div>
 
