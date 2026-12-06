@@ -1,0 +1,6 @@
+{
+  "name": "AgroCares",
+  "description": "Accessible AI crop and livestock disease diagnosis for farmers in remote areas, featuring large outdoor-legible typography, guided symptom cards, lightweight photo uploads, and one-tap spoken audio results.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": []
+}

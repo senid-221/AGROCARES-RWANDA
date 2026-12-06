@@ -1,0 +1,280 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authorized AgroCares system administrator record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the administrator."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200,
+          "description": "Administrator email address."
+        },
+        "addedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the administrator who granted access."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted."
+        }
+      },
+      "required": ["uid", "email", "addedBy", "createdAt"]
+    },
+    "FarmerProfile": {
+      "title": "FarmerProfile",
+      "description": "Profile for UMUHINZI N' UMWOROZI (crop farmer and/or livestock keeper) without PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID owning this profile."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Farmer or livestock keeper display name."
+        },
+        "farmerType": {
+          "type": "string",
+          "enum": ["crop", "animal", "both"],
+          "description": "Whether the account is Umuhinzi (crop), Umworozi (animal), or Both."
+        },
+        "district": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "District or agricultural sector name."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["farmer"],
+          "description": "Account role fixed to farmer on registration."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "farmerType", "district", "role", "createdAt", "updatedAt"]
+    },
+    "FarmerPrivateInfo": {
+      "title": "FarmerPrivateInfo",
+      "description": "Strictly isolated PII document storing the user email address.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the parent user document."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200,
+          "description": "Verified account email address."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when private info was last updated."
+        }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "DiagnosisRecord": {
+      "title": "DiagnosisRecord",
+      "description": "Saved crop or livestock health check record synced for farmer history and admin review.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Diagnosis document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the farmer who ran the check."
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Display name of the farmer."
+        },
+        "domain": {
+          "type": "string",
+          "enum": ["crop", "animal"],
+          "description": "Whether the check is for a crop or livestock animal."
+        },
+        "subjectType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Specific crop or livestock species."
+        },
+        "symptoms": {
+          "type": "array",
+          "description": "Up to 10 selected symptom labels."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional short note entered by the farmer."
+        },
+        "hasPhoto": {
+          "type": "boolean",
+          "description": "Indicates whether a field photo was attached during AI triage."
+        },
+        "conditionName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140,
+          "description": "Diagnosed condition or pest name."
+        },
+        "scientificName": {
+          "type": "string",
+          "maxLength": 140,
+          "description": "Scientific or veterinary name."
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["low", "moderate", "urgent"],
+          "description": "Triage urgency level."
+        },
+        "confidenceLabel": {
+          "type": "string",
+          "enum": ["High Match", "Likely Match", "Possible Match"],
+          "description": "Confidence band returned by the model."
+        },
+        "plainSummary": {
+          "type": "string",
+          "maxLength": 800,
+          "description": "Plain-language diagnostic explanation."
+        },
+        "immediateActions": {
+          "type": "array",
+          "description": "Up to 6 immediate care action steps."
+        },
+        "medicineAndTreatment": {
+          "type": "array",
+          "description": "Up to 6 recommended medicine or treatment options."
+        },
+        "isolationAndPrevention": {
+          "type": "array",
+          "description": "Up to 6 prevention and biosecurity steps."
+        },
+        "whenToSeekHelp": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Guidance on when to call an extension officer or veterinarian."
+        },
+        "spokenScript": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Short narration text used for audio readout."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "reviewed"],
+          "description": "Case review state; set to open by farmer, reviewed by admin."
+        },
+        "adminNote": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Follow-up note added by an administrator or specialist."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the diagnosis was saved."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the diagnosis was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerName",
+        "domain",
+        "subjectType",
+        "symptoms",
+        "notes",
+        "hasPhoto",
+        "conditionName",
+        "scientificName",
+        "severity",
+        "confidenceLabel",
+        "plainSummary",
+        "immediateActions",
+        "medicineAndTreatment",
+        "isolationAndPrevention",
+        "whenToSeekHelp",
+        "spokenScript",
+        "status",
+        "adminNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": {
+        "$ref": "#/entities/AdminRecord"
+      },
+      "description": "Authorized AgroCares administrators managed by existing admins."
+    },
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/FarmerProfile"
+      },
+      "description": "UMUHINZI N' UMWOROZI profiles keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": {
+        "$ref": "#/entities/FarmerPrivateInfo"
+      },
+      "description": "Isolated PII subcollection storing verified email addresses per user."
+    },
+    "/diagnoses/{diagnosisId}": {
+      "schema": {
+        "$ref": "#/entities/DiagnosisRecord"
+      },
+      "description": "Crop and livestock disease checks created by farmers and monitored by admins."
+    }
+  }
+}
