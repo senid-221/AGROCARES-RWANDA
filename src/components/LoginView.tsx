@@ -381,7 +381,7 @@ export function LoginView({
                 <GoogleLogoIcon className="w-5 h-5 shrink-0" />
               )}
               <span>
-                {isAdminMode ? "Sign in with Google" : "Injira na Google / Continue with Google"}
+                {isAdminMode ? "Sign in with Google" : "Continue with Google"}
               </span>
             </button>
           </div>
