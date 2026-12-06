@@ -1,5 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { onAuthStateChanged, type User } from "firebase/auth";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence } from "motion/react";
 import { AgroCaresLogo } from "./components/AgroIcons";
 import {
@@ -8,6 +7,8 @@ import {
   CloseIcon,
   MenuIcon,
   PlusCircleIcon,
+  RefreshIcon,
+  ShieldAlertIcon,
   SignOutIcon,
   SpinnerIcon,
   StethoscopeIcon,
@@ -15,19 +16,20 @@ import {
 import { AdminDashboardView } from "./components/AdminDashboardView";
 import { DiagnoseWorkspace } from "./components/DiagnoseWorkspace";
 import { FieldGuideView } from "./components/FieldGuideView";
-import { LoginView } from "./components/LoginView";
+import { LoginView, type PendingSignupDraft } from "./components/LoginView";
 import { SavedCasesView } from "./components/SavedCasesView";
 import { SplashScreen } from "./components/SplashScreen";
 import {
-  auth,
-  checkIsAdmin,
-  deleteDiagnosisFromFirestore,
-  loadFarmerDiagnosesFromFirestore,
-  loadFarmerProfile,
-  saveDiagnosisToFirestore,
-  signOutAccount,
-} from "./firebase";
-import type { FarmerProfile, SavedCase, TabKey } from "./types";
+  type AuthSessionResult,
+  deleteDiagnosisApi,
+  fetchSessionState,
+  loadFarmerDiagnosesApi,
+  saveDiagnosisApi,
+  signOutSession,
+  subscribeSignOut,
+  upsertFarmerProfileApi,
+} from "./services/apiClient";
+import type { AuthUser, FarmerProfile, SavedCase, TabKey } from "./types";
 import {
   deleteCaseFromHistory,
   loadSavedCases,
@@ -43,17 +45,18 @@ function getRouteFromLocation(): AppRoute {
 
 export default function App() {
   const [route, setRoute] = useState<AppRoute>(() => getRouteFromLocation());
-  const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
-  const [roleLoading, setRoleLoading] = useState(true);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [roleLoading, setRoleLoading] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [farmerProfile, setFarmerProfile] = useState<FarmerProfile | null>(null);
+  const [profileLoadError, setProfileLoadError] = useState<string>("");
 
   const [activeTab, setActiveTab] = useState<TabKey>("diagnose");
   const [savedCases, setSavedCases] = useState<SavedCase[]>(() => loadSavedCases());
   const [diagnoseResetSignal, setDiagnoseResetSignal] = useState<number>(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [showSplash, setShowSplash] = useState<boolean>(true);
+  const authSeqRef = useRef<number>(0);
 
   const navigateTo = useCallback((nextPath: AppRoute) => {
     if (typeof window !== "undefined" && window.location.pathname !== nextPath) {
@@ -71,45 +74,104 @@ export default function App() {
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
 
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
+  const syncFarmerCasesFromNeon = useCallback(async (seq: number) => {
+    const remoteCases = await loadFarmerDiagnosesApi().catch(() => []);
+    if (authSeqRef.current !== seq) return;
+    if (remoteCases.length > 0) {
+      const localMap = new Map(loadSavedCases().map((c) => [c.id, c]));
+      const merged = remoteCases.map((rc) => ({
+        ...rc,
+        thumbnailDataUrl: localMap.get(rc.id)?.thumbnailDataUrl,
+      }));
+      setSavedCases(merged);
+    }
+  }, []);
 
-      if (!nextUser) {
-        setIsAdmin(false);
-        setFarmerProfile(null);
-        setRoleLoading(false);
-        return;
-      }
-
+  const handleAuthSuccess = useCallback(
+    async (
+      session: AuthSessionResult,
+      signupDraft: PendingSignupDraft | null
+    ) => {
+      const seq = ++authSeqRef.current;
+      setUser(session.user);
+      setIsAdmin(session.isAdmin);
+      setProfileLoadError("");
       setRoleLoading(true);
-      try {
-        const [adminResult, profileResult] = await Promise.all([
-          checkIsAdmin(nextUser).catch(() => false),
-          loadFarmerProfile(nextUser.uid).catch(() => null),
-        ]);
-        setIsAdmin(adminResult);
-        setFarmerProfile(profileResult);
 
-        if (profileResult) {
-          const remoteCases = await loadFarmerDiagnosesFromFirestore(nextUser.uid).catch(
-            () => []
-          );
-          if (remoteCases.length > 0) {
-            const localMap = new Map(loadSavedCases().map((c) => [c.id, c]));
-            const merged = remoteCases.map((rc) => ({
-              ...rc,
-              thumbnailDataUrl: localMap.get(rc.id)?.thumbnailDataUrl,
-            }));
-            setSavedCases(merged);
-          }
+      try {
+        let activeProfile = session.profile;
+
+        if (!activeProfile && signupDraft) {
+          activeProfile = await upsertFarmerProfileApi({
+            displayName:
+              signupDraft.displayName.trim() ||
+              session.user.displayName?.trim() ||
+              "Umuhinzi",
+            farmerType: signupDraft.farmerType,
+            district: signupDraft.district,
+          });
         }
+
+        if (authSeqRef.current !== seq) return;
+        setFarmerProfile(activeProfile);
+
+        if (activeProfile) {
+          await syncFarmerCasesFromNeon(seq);
+        }
+      } catch (err: unknown) {
+        if (authSeqRef.current !== seq) return;
+        setFarmerProfile(null);
+        setProfileLoadError(
+          err instanceof Error
+            ? err.message
+            : "Could not load your farmer profile."
+        );
       } finally {
+        if (authSeqRef.current === seq) {
+          setRoleLoading(false);
+        }
+      }
+    },
+    [syncFarmerCasesFromNeon]
+  );
+
+  const retrySessionHydration = useCallback(async () => {
+    const seq = ++authSeqRef.current;
+    setRoleLoading(true);
+    setProfileLoadError("");
+
+    try {
+      const session = await fetchSessionState();
+      if (authSeqRef.current !== seq) return;
+      setUser(session.user);
+      setIsAdmin(session.isAdmin);
+      setFarmerProfile(session.profile);
+      if (session.profile) {
+        await syncFarmerCasesFromNeon(seq);
+      }
+    } catch (err: unknown) {
+      if (authSeqRef.current !== seq) return;
+      setProfileLoadError(
+        err instanceof Error
+          ? err.message
+          : "Could not connect to your AgroCares account."
+      );
+    } finally {
+      if (authSeqRef.current === seq) {
         setRoleLoading(false);
       }
+    }
+  }, [syncFarmerCasesFromNeon]);
+
+  useEffect(() => {
+    return subscribeSignOut(() => {
+      authSeqRef.current += 1;
+      setUser(null);
+      setIsAdmin(false);
+      setFarmerProfile(null);
+      setProfileLoadError("");
+      setRoleLoading(false);
     });
-    return () => unsubscribe();
   }, []);
 
   useEffect(() => {
@@ -139,14 +201,11 @@ export default function App() {
     setSavedCases(updated);
 
     if (user && farmerProfile) {
-      void saveDiagnosisToFirestore(
-        user,
-        farmerProfile,
-        entry,
-        Boolean(entry.thumbnailDataUrl)
-      ).catch((err) => {
-        console.error("Failed to sync case to Firestore:", err);
-      });
+      void saveDiagnosisApi(entry, Boolean(entry.thumbnailDataUrl)).catch(
+        (err) => {
+          console.error("Failed to sync case to Neon:", err);
+        }
+      );
     }
   };
 
@@ -155,19 +214,19 @@ export default function App() {
     setSavedCases(updated);
 
     if (user) {
-      void deleteDiagnosisFromFirestore(id).catch((err) => {
-        console.error("Failed to delete case from Firestore:", err);
+      void deleteDiagnosisApi(id).catch((err) => {
+        console.error("Failed to delete case from Neon:", err);
       });
     }
   };
 
-  const handleSignOut = async () => {
+  const handleSignOut = () => {
     setMobileMenuOpen(false);
-    await signOutAccount();
+    signOutSession();
   };
 
   const renderMainContent = () => {
-    if (!authReady || roleLoading) {
+    if (roleLoading) {
       return (
         <div className="min-h-dvh bg-cream text-ink flex items-center justify-center p-6">
           <div className="text-center space-y-3">
@@ -188,6 +247,7 @@ export default function App() {
             mode="admin"
             user={null}
             onNavigateRoute={navigateTo}
+            onAuthSuccess={handleAuthSuccess}
           />
         );
       }
@@ -199,6 +259,7 @@ export default function App() {
             user={user}
             isAdminDenied
             onNavigateRoute={navigateTo}
+            onAuthSuccess={handleAuthSuccess}
           />
         );
       }
@@ -214,16 +275,57 @@ export default function App() {
     if (!user) {
       return (
         <LoginView
+          key="farmer-anon"
           mode="farmer"
           user={null}
           onNavigateRoute={navigateTo}
+          onAuthSuccess={handleAuthSuccess}
         />
+      );
+    }
+
+    if (profileLoadError) {
+      return (
+        <div className="min-h-dvh bg-cream text-ink flex items-center justify-center p-4 sm:p-6">
+          <div className="max-w-md w-full bg-ivory border border-sand-border rounded-3xl p-5 sm:p-7 shadow-sm space-y-4 text-center">
+            <div className="w-12 h-12 rounded-2xl bg-[#FDE8E8] text-[#8B1A1A] mx-auto flex items-center justify-center">
+              <ShieldAlertIcon className="w-6 h-6" />
+            </div>
+            <div className="space-y-1">
+              <h1 className="font-display font-bold text-xl text-ink">
+                Account Connection Issue
+              </h1>
+              <p className="text-sm text-ink-muted leading-snug">
+                {profileLoadError}
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => void retrySessionHydration()}
+                className="flex-1 inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 rounded-full bg-forest text-white font-display font-bold text-sm hover:bg-moss transition-colors cursor-pointer"
+              >
+                <RefreshIcon className="w-4 h-4 text-white" />
+                <span>Try Again</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="flex-1 inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 rounded-full bg-oat border border-sand-border text-ink font-display font-bold text-sm hover:bg-sage transition-colors cursor-pointer"
+              >
+                <SignOutIcon className="w-4 h-4" />
+                <span>Sign Out</span>
+              </button>
+            </div>
+          </div>
+        </div>
       );
     }
 
     if (!farmerProfile) {
       return (
         <LoginView
+          key={`farmer-setup-${user.uid}`}
           mode="farmer"
           user={user}
           needsProfileSetup

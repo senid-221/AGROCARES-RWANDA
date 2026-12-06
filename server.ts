@@ -9,6 +9,39 @@ import {
   getInspectionGuidance,
   matchDetectionSkills,
 } from "./server/skills/diseaseDetectionSkills";
+import {
+  addAdminRecord,
+  DatabaseConfigurationError,
+  deleteDiagnosisRecord,
+  getFarmerProfileByUid,
+  isNeonDatabaseConfigured,
+  isUserAdmin,
+  listAdminDashboardData,
+  listFarmerDiagnoses,
+  saveDiagnosisRecord,
+  updateDiagnosisReview,
+  upsertFarmerProfileRecord,
+} from "./server/db/neon";
+import {
+  type AuthenticatedRequest,
+  createGoogleAuthUrl,
+  exchangeGoogleAuthCode,
+  getRequestOrigin,
+  isAllowedRedirectUri,
+  isGoogleAuthConfigured,
+  requireAdmin,
+  requireAuth,
+  signSessionToken,
+  verifyGoogleIdTokenForState,
+} from "./server/auth/googleOAuth";
+import type {
+  AuthUser,
+  ConfidenceLabel,
+  DiagnosisStatus,
+  DomainKind,
+  FarmerType,
+  SeverityLevel,
+} from "./src/types";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -254,14 +287,499 @@ async function startServer() {
     }
   );
 
+  function handleDbRouteError(
+    res: express.Response,
+    err: unknown,
+    fallbackMsg: string
+  ) {
+    if (err instanceof DatabaseConfigurationError) {
+      res.status(503).json({ error: err.message, code: err.code });
+      return;
+    }
+    console.error(
+      "AgroCares Neon DB route error:",
+      err instanceof Error ? err.message : err
+    );
+    res.status(500).json({ error: fallbackMsg });
+  }
+
+  async function buildAuthSessionPayload(user: AuthUser) {
+    const [profile, isAdmin] = await Promise.all([
+      getFarmerProfileByUid(user.uid),
+      isUserAdmin(user.uid, user.email, user.emailVerified),
+    ]);
+    const token = signSessionToken(user);
+    return { token, user, profile, isAdmin };
+  }
+
+  function renderOAuthCallbackHtml(initialPayload: Record<string, unknown> | null) {
+    const safeJson = initialPayload
+      ? JSON.stringify(initialPayload).replace(/</g, "\\u003c")
+      : "null";
+    return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AgroCares Google Sign-In</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #FFFDF8; color: #1A1F1B; display: flex; min-height: 100vh; align-items: center; justify-content: center; margin: 0; padding: 24px; }
+    .card { max-width: 380px; text-align: center; background: #F7F4EC; border: 1px solid #E2DDD0; border-radius: 20px; padding: 24px; }
+    h1 { font-size: 18px; margin: 0 0 8px; }
+    p { font-size: 14px; color: #525B54; margin: 0; line-height: 1.4; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1 id="status-title">Finishing Google Sign-In...</h1>
+    <p id="status-body">You can return to AgroCares now.</p>
+  </div>
+  <script>
+    (function () {
+      var titleEl = document.getElementById("status-title");
+      var bodyEl = document.getElementById("status-body");
+      var serverPayload = ${safeJson};
+
+      function postToOpener(msg) {
+        if (window.opener && !window.opener.closed) {
+          try {
+            window.opener.postMessage(msg, window.location.origin);
+          } catch (e) {
+            // Fallback for cross-window checks handled by caller
+          }
+        }
+      }
+
+      if (serverPayload) {
+        if (serverPayload.type === "OAUTH_AUTH_ERROR") {
+          titleEl.textContent = "Sign-In Issue";
+          bodyEl.textContent = serverPayload.error || "Could not finish Google sign-in.";
+        } else {
+          titleEl.textContent = "Signed In";
+          bodyEl.textContent = "Returning you to AgroCares...";
+        }
+        postToOpener(serverPayload);
+        setTimeout(function () { window.close(); }, 300);
+        return;
+      }
+
+      var hash = window.location.hash ? window.location.hash.slice(1) : "";
+      var params = new URLSearchParams(hash);
+      var idToken = params.get("id_token");
+      var state = params.get("state");
+      var error = params.get("error_description") || params.get("error");
+
+      if (error) {
+        titleEl.textContent = "Sign-In Cancelled";
+        bodyEl.textContent = "Returning you to AgroCares...";
+        postToOpener({ type: "OAUTH_AUTH_ERROR", error: error });
+        setTimeout(function () { window.close(); }, 300);
+        return;
+      }
+
+      if (idToken && state) {
+        titleEl.textContent = "Verifying Account...";
+        bodyEl.textContent = "Returning you to AgroCares...";
+        postToOpener({ type: "OAUTH_GOOGLE_ID_TOKEN", idToken: idToken, state: state });
+        setTimeout(function () { window.close(); }, 300);
+        return;
+      }
+
+      titleEl.textContent = "Sign-In Incomplete";
+      bodyEl.textContent = "Please close this window and tap Continue with Google again.";
+      postToOpener({ type: "OAUTH_AUTH_ERROR", error: "Google did not return a sign-in response." });
+    })();
+  </script>
+</body>
+</html>`;
+  }
+
   app.get("/api/health", (_req, res) => {
     res.json({
       ok: true,
       service: "agrocares",
       provider: "openai",
+      database: "neon",
       aiConfigured: Boolean(getOpenAiApiKey()),
+      databaseConfigured: isNeonDatabaseConfigured(),
+      googleAuthConfigured: isGoogleAuthConfigured(),
     });
   });
+
+  app.get("/api/auth/google/url", (req, res) => {
+    if (!isGoogleAuthConfigured()) {
+      res.status(503).json({
+        error:
+          "Google login is not configured yet. Please add GOOGLE_CLIENT_ID in Settings > Secrets.",
+        code: "MISSING_GOOGLE_CLIENT_ID",
+      });
+      return;
+    }
+
+    const requestOrigin = getRequestOrigin(req);
+    const defaultRedirectUri = `${
+      (process.env.APP_URL?.trim() || requestOrigin).replace(/\/+$/, "")
+    }/auth/callback`;
+    const requestedRedirectUri =
+      typeof req.query.redirectUri === "string" && req.query.redirectUri.trim()
+        ? req.query.redirectUri.trim()
+        : defaultRedirectUri;
+
+    if (!isAllowedRedirectUri(requestedRedirectUri, requestOrigin)) {
+      res.status(400).json({
+        error: "Invalid redirect URL for Google authentication.",
+      });
+      return;
+    }
+
+    try {
+      const { url, mode } = createGoogleAuthUrl(requestedRedirectUri);
+      res.json({ url, mode });
+    } catch (err) {
+      res.status(503).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : "Could not start Google sign-in.",
+      });
+    }
+  });
+
+  app.get(["/auth/callback", "/auth/callback/"], async (req, res) => {
+    const errorParam =
+      typeof req.query.error_description === "string"
+        ? req.query.error_description
+        : typeof req.query.error === "string"
+          ? req.query.error
+          : "";
+
+    if (errorParam) {
+      res
+        .status(200)
+        .type("html")
+        .send(
+          renderOAuthCallbackHtml({
+            type: "OAUTH_AUTH_ERROR",
+            error: "Google sign-in was cancelled or denied.",
+          })
+        );
+      return;
+    }
+
+    const code = typeof req.query.code === "string" ? req.query.code : "";
+    const state = typeof req.query.state === "string" ? req.query.state : "";
+
+    if (code && state) {
+      try {
+        const user = await exchangeGoogleAuthCode(code, state);
+        const sessionPayload = await buildAuthSessionPayload(user);
+        res
+          .status(200)
+          .type("html")
+          .send(
+            renderOAuthCallbackHtml({
+              type: "OAUTH_AUTH_SUCCESS",
+              ...sessionPayload,
+            })
+          );
+      } catch (err) {
+        const msg =
+          err instanceof DatabaseConfigurationError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : "Could not complete Google sign-in.";
+        res
+          .status(200)
+          .type("html")
+          .send(
+            renderOAuthCallbackHtml({
+              type: "OAUTH_AUTH_ERROR",
+              error: msg,
+            })
+          );
+      }
+      return;
+    }
+
+    // No query code -> likely OIDC implicit #id_token fragment handled in callback HTML script
+    res.status(200).type("html").send(renderOAuthCallbackHtml(null));
+  });
+
+  app.post("/api/auth/google/token", async (req, res) => {
+    try {
+      const idToken =
+        typeof req.body?.idToken === "string" ? req.body.idToken.trim() : "";
+      const state =
+        typeof req.body?.state === "string" ? req.body.state.trim() : "";
+
+      if (!idToken || !state) {
+        res.status(400).json({
+          error: "Missing Google sign-in verification token.",
+        });
+        return;
+      }
+
+      const user = await verifyGoogleIdTokenForState(idToken, state);
+      const sessionPayload = await buildAuthSessionPayload(user);
+      res.json(sessionPayload);
+    } catch (err) {
+      if (err instanceof DatabaseConfigurationError) {
+        res.status(503).json({ error: err.message, code: err.code });
+        return;
+      }
+      res.status(401).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : "Could not verify your Google account.",
+      });
+    }
+  });
+
+  app.get(
+    "/api/auth/session",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const user = req.authUser!;
+        const [profile, isAdmin] = await Promise.all([
+          getFarmerProfileByUid(user.uid),
+          isUserAdmin(user.uid, user.email, user.emailVerified),
+        ]);
+        res.json({ user, profile, isAdmin });
+      } catch (err) {
+        handleDbRouteError(
+          res,
+          err,
+          "Could not load your AgroCares account profile."
+        );
+      }
+    }
+  );
+
+  app.post("/api/profile", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const user = req.authUser!;
+      const body = (req.body || {}) as {
+        displayName?: unknown;
+        farmerType?: unknown;
+        district?: unknown;
+      };
+      const displayName =
+        typeof body.displayName === "string" && body.displayName.trim()
+          ? body.displayName.trim().slice(0, 100)
+          : user.displayName;
+      const farmerType: FarmerType =
+        body.farmerType === "crop" ||
+        body.farmerType === "animal" ||
+        body.farmerType === "both"
+          ? body.farmerType
+          : "both";
+      const district =
+        typeof body.district === "string" ? body.district.trim().slice(0, 80) : "";
+
+      const profile = await upsertFarmerProfileRecord({
+        uid: user.uid,
+        email: user.email,
+        displayName,
+        farmerType,
+        district,
+      });
+      res.json({ profile });
+    } catch (err) {
+      handleDbRouteError(res, err, "Could not save your farmer profile.");
+    }
+  });
+
+  app.get("/api/diagnoses", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const cases = await listFarmerDiagnoses(req.authUser!.uid);
+      res.json({ cases });
+    } catch (err) {
+      handleDbRouteError(res, err, "Could not load your saved diagnoses.");
+    }
+  });
+
+  app.post(
+    "/api/diagnoses",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const user = req.authUser!;
+        const body = (req.body || {}) as Record<string, unknown>;
+        const id =
+          typeof body.id === "string" && body.id.trim()
+            ? body.id.trim().slice(0, 120)
+            : `case-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const domain: DomainKind = body.domain === "animal" ? "animal" : "crop";
+        const subjectType =
+          typeof body.subjectType === "string" && body.subjectType.trim()
+            ? body.subjectType.trim().slice(0, 100)
+            : domain === "animal"
+              ? "Farm animal"
+              : "Crop plant";
+        const symptoms = Array.isArray(body.symptoms)
+          ? body.symptoms
+              .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+              .map((s) => s.trim().slice(0, 100))
+              .slice(0, 20)
+          : [];
+        const notes =
+          typeof body.notes === "string" ? body.notes.trim().slice(0, 500) : "";
+        const conditionName =
+          typeof body.conditionName === "string" && body.conditionName.trim()
+            ? body.conditionName.trim().slice(0, 200)
+            : "Field Assessment";
+        const scientificName =
+          typeof body.scientificName === "string"
+            ? body.scientificName.trim().slice(0, 200)
+            : "";
+        const severity: SeverityLevel =
+          body.severity === "urgent" ||
+          body.severity === "moderate" ||
+          body.severity === "low"
+            ? body.severity
+            : "moderate";
+        const confidenceLabel: ConfidenceLabel =
+          body.confidenceLabel === "High Match" ||
+          body.confidenceLabel === "Likely Match" ||
+          body.confidenceLabel === "Possible Match"
+            ? body.confidenceLabel
+            : "Likely Match";
+
+        const toList = (val: unknown, max: number) =>
+          Array.isArray(val)
+            ? val
+                .filter((item): item is string => typeof item === "string")
+                .map((item) => item.trim())
+                .filter(Boolean)
+                .slice(0, max)
+            : [];
+
+        const profile = await getFarmerProfileByUid(user.uid);
+        const ownerName = profile?.displayName || user.displayName || "Farmer";
+
+        const savedCase = await saveDiagnosisRecord({
+          id,
+          ownerId: user.uid,
+          ownerName,
+          domain,
+          subjectType,
+          symptoms,
+          notes,
+          conditionName,
+          scientificName,
+          severity,
+          confidenceLabel,
+          plainSummary:
+            typeof body.plainSummary === "string" ? body.plainSummary.trim() : "",
+          immediateActions: toList(body.immediateActions, 8),
+          medicineAndTreatment: toList(body.medicineAndTreatment, 6),
+          isolationAndPrevention: toList(body.isolationAndPrevention, 6),
+          whenToSeekHelp:
+            typeof body.whenToSeekHelp === "string"
+              ? body.whenToSeekHelp.trim()
+              : "",
+          spokenScript:
+            typeof body.spokenScript === "string" ? body.spokenScript.trim() : "",
+          hasPhoto: Boolean(body.hasPhoto),
+          createdAt:
+            typeof body.createdAt === "string" ? body.createdAt : undefined,
+        });
+
+        res.status(201).json({ savedCase });
+      } catch (err) {
+        handleDbRouteError(res, err, "Could not save diagnosis record.");
+      }
+    }
+  );
+
+  app.delete(
+    "/api/diagnoses/:id",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const deleted = await deleteDiagnosisRecord(
+          req.params.id,
+          req.authUser!.uid
+        );
+        res.json({ ok: true, deleted });
+      } catch (err) {
+        handleDbRouteError(res, err, "Could not delete diagnosis record.");
+      }
+    }
+  );
+
+  app.get(
+    "/api/admin/dashboard",
+    requireAuth,
+    requireAdmin,
+    async (_req, res) => {
+      try {
+        const data = await listAdminDashboardData();
+        res.json(data);
+      } catch (err) {
+        handleDbRouteError(res, err, "Could not load admin dashboard records.");
+      }
+    }
+  );
+
+  app.patch(
+    "/api/admin/diagnoses/:id",
+    requireAuth,
+    requireAdmin,
+    async (req, res) => {
+      try {
+        const status: DiagnosisStatus =
+          req.body?.status === "reviewed" ? "reviewed" : "open";
+        const adminNote =
+          typeof req.body?.adminNote === "string" ? req.body.adminNote : "";
+        const updated = await updateDiagnosisReview(
+          req.params.id,
+          status,
+          adminNote
+        );
+        if (!updated) {
+          res.status(404).json({ error: "Diagnosis record not found." });
+          return;
+        }
+        res.json({ updated });
+      } catch (err) {
+        handleDbRouteError(res, err, "Could not update diagnosis review.");
+      }
+    }
+  );
+
+  app.post(
+    "/api/admin/admins",
+    requireAuth,
+    requireAdmin,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const uid = typeof req.body?.uid === "string" ? req.body.uid : "";
+        const email =
+          typeof req.body?.email === "string" ? req.body.email : "";
+        const admin = await addAdminRecord({
+          uid,
+          email,
+          addedBy: req.authUser!.uid,
+        });
+        res.status(201).json({ admin });
+      } catch (err) {
+        if (err instanceof DatabaseConfigurationError) {
+          res.status(503).json({ error: err.message, code: err.code });
+          return;
+        }
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : "Could not add administrator.",
+        });
+      }
+    }
+  );
 
   app.get("/api/skills", (req, res) => {
     const rawDomain = typeof req.query.domain === "string" ? req.query.domain : undefined;

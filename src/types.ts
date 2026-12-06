@@ -10,6 +10,13 @@ export type FarmerType = "crop" | "animal" | "both";
 
 export type DiagnosisStatus = "open" | "reviewed";
 
+export interface AuthUser {
+  uid: string;
+  email: string;
+  displayName: string;
+  emailVerified: boolean;
+}
+
 export interface FarmerProfile {
   uid: string;
   displayName: string;

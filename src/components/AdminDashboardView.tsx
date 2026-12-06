@@ -1,12 +1,17 @@
 import React, { useCallback, useEffect, useState } from "react";
-import type { User } from "firebase/auth";
 import {
-  addAdminRecord,
-  loadAdminDashboardData,
-  reviewDiagnosisAsAdmin,
-  signOutAccount,
-} from "../firebase";
-import type { AdminRecord, DiagnosisStatus, FarmerProfile, SavedCase } from "../types";
+  addAdminRecordApi,
+  loadAdminDashboardDataApi,
+  reviewDiagnosisAsAdminApi,
+  signOutSession,
+} from "../services/apiClient";
+import type {
+  AdminRecord,
+  AuthUser,
+  DiagnosisStatus,
+  FarmerProfile,
+  SavedCase,
+} from "../types";
 import { AgroCaresLogo, AnimalEmblemIcon, CropEmblemIcon } from "./AgroIcons";
 import {
   AlertTriangleIcon,
@@ -24,7 +29,7 @@ import {
 } from "./UiIcons";
 
 interface AdminDashboardViewProps {
-  user: User;
+  user: AuthUser;
   onGoToFarmerApp: () => void;
 }
 
@@ -55,7 +60,7 @@ export function AdminDashboardView({
     setLoading(true);
     setErrorMsg("");
     try {
-      const data = await loadAdminDashboardData();
+      const data = await loadAdminDashboardDataApi();
       setDiagnoses(data.diagnoses);
       setFarmers(data.farmers);
       setAdmins(data.admins);
@@ -80,7 +85,7 @@ export function AdminDashboardView({
     setErrorMsg("");
     const note = draftNotes[item.id] ?? item.adminNote ?? "";
     try {
-      await reviewDiagnosisAsAdmin(item.id, nextStatus, note);
+      await reviewDiagnosisAsAdminApi(item.id, nextStatus, note);
       setDiagnoses((prev) =>
         prev.map((d) =>
           d.id === item.id ? { ...d, status: nextStatus, adminNote: note } : d
@@ -98,7 +103,7 @@ export function AdminDashboardView({
     setAddingAdmin(true);
     setAdminActionMsg("");
     try {
-      await addAdminRecord(user.uid, newAdminUid, newAdminEmail);
+      await addAdminRecordApi(newAdminUid, newAdminEmail);
       setNewAdminUid("");
       setNewAdminEmail("");
       setAdminActionMsg("Administrator added successfully.");
@@ -162,7 +167,7 @@ export function AdminDashboardView({
 
             <button
               type="button"
-              onClick={() => signOutAccount()}
+              onClick={() => signOutSession()}
               className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-full bg-forest text-white font-semibold text-xs sm:text-sm hover:bg-moss transition-colors cursor-pointer"
             >
               <SignOutIcon className="w-3.5 h-3.5 text-white" />
@@ -529,15 +534,14 @@ export function AdminDashboardView({
                   htmlFor="admin-uid"
                   className="block text-sm font-bold text-ink"
                 >
-                  User Auth UID
+                  Google User ID (Optional)
                 </label>
                 <input
                   id="admin-uid"
                   type="text"
-                  required
                   value={newAdminUid}
                   onChange={(e) => setNewAdminUid(e.target.value)}
-                  placeholder="Paste Firebase Auth UID"
+                  placeholder="Optional Google User ID"
                   className="w-full rounded-2xl bg-cream border border-sand-border px-4 py-2 text-sm sm:text-base text-ink focus:border-forest focus:outline-none"
                 />
               </div>

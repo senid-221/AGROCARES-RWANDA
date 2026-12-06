@@ -1,11 +1,11 @@
-import React, { useState } from "react";
-import type { User } from "firebase/auth";
+import React, { useEffect, useState } from "react";
 import {
-  signInWithGoogleAccount,
-  signOutAccount,
-  upsertFarmerProfile,
-} from "../firebase";
-import type { FarmerProfile, FarmerType } from "../types";
+  type AuthSessionResult,
+  signInWithGooglePopup,
+  signOutSession,
+  upsertFarmerProfileApi,
+} from "../services/apiClient";
+import type { AuthUser, FarmerProfile, FarmerType } from "../types";
 import { AgroCaresLogo, AnimalEmblemIcon, CropEmblemIcon } from "./AgroIcons";
 import {
   ArrowRightIcon,
@@ -18,12 +18,22 @@ import {
   UserCheckIcon,
 } from "./UiIcons";
 
+export interface PendingSignupDraft {
+  displayName: string;
+  farmerType: FarmerType;
+  district: string;
+}
+
 interface LoginViewProps {
   mode: "farmer" | "admin";
-  user: User | null;
+  user: AuthUser | null;
   needsProfileSetup?: boolean;
   isAdminDenied?: boolean;
   onNavigateRoute: (path: "/" | "/admin") => void;
+  onAuthSuccess?: (
+    session: AuthSessionResult,
+    signupDraft: PendingSignupDraft | null
+  ) => void;
   onProfileSaved?: (profile: FarmerProfile) => void;
 }
 
@@ -33,8 +43,10 @@ export function LoginView({
   needsProfileSetup = false,
   isAdminDenied = false,
   onNavigateRoute,
+  onAuthSuccess,
   onProfileSaved,
 }: LoginViewProps) {
+  const [authTab, setAuthTab] = useState<"login" | "signup">("login");
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [displayName, setDisplayName] = useState(
@@ -43,19 +55,35 @@ export function LoginView({
   const [farmerType, setFarmerType] = useState<FarmerType>("both");
   const [district, setDistrict] = useState("");
 
+  useEffect(() => {
+    setErrorMsg("");
+    const googleName = user?.displayName?.trim() || "";
+    if (googleName) {
+      setDisplayName((prev) => (prev.trim() ? prev : googleName));
+    }
+  }, [user?.uid, user?.displayName, needsProfileSetup, mode]);
+
   const handleGoogleLogin = async () => {
     setBusy(true);
     setErrorMsg("");
+    const draft: PendingSignupDraft | null =
+      mode === "farmer" && authTab === "signup"
+        ? {
+            displayName: displayName.trim(),
+            farmerType,
+            district: district.trim(),
+          }
+        : null;
+
     try {
-      await signInWithGoogleAccount();
+      const session = await signInWithGooglePopup();
+      onAuthSuccess?.(session, draft);
     } catch (err: unknown) {
-      const msg =
-        err instanceof Error ? err.message : "Could not sign in right now.";
-      if (msg.includes("popup-closed-by-user")) {
-        setErrorMsg("Sign-in window was closed. Tap the button to try again.");
-      } else {
-        setErrorMsg("Sign-in could not be completed. Please try again.");
-      }
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : "Could not complete Google sign-in. Please try again."
+      );
     } finally {
       setBusy(false);
     }
@@ -65,10 +93,15 @@ export function LoginView({
     setBusy(true);
     setErrorMsg("");
     try {
-      await signOutAccount();
-      await signInWithGoogleAccount();
-    } catch {
-      setErrorMsg("Could not switch account. Please try again.");
+      signOutSession();
+      const session = await signInWithGooglePopup();
+      onAuthSuccess?.(session, null);
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : "Could not switch Google account. Please try again."
+      );
     } finally {
       setBusy(false);
     }
@@ -79,21 +112,25 @@ export function LoginView({
     if (!user) return;
     const cleanName = displayName.trim();
     if (!cleanName) {
-      setErrorMsg("Please enter your name to continue.");
+      setErrorMsg("Please enter your name to finish signing up.");
       return;
     }
 
     setBusy(true);
     setErrorMsg("");
     try {
-      const saved = await upsertFarmerProfile(user, {
+      const saved = await upsertFarmerProfileApi({
         displayName: cleanName,
         farmerType,
         district,
       });
       onProfileSaved?.(saved);
-    } catch {
-      setErrorMsg("Could not save your profile. Please check your connection.");
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : "Could not save your profile right now. Please try again."
+      );
     } finally {
       setBusy(false);
     }
@@ -176,17 +213,19 @@ export function LoginView({
               <AgroCaresLogo className="w-8 h-8 shrink-0" />
               <div>
                 <p className="font-display font-bold text-base sm:text-lg text-ink leading-tight">
-                  UMUHINZI N&apos; UMWOROZI
+                  Complete Sign Up
                 </p>
-                <p className="text-xs text-ink-muted">Complete your AgroCares profile</p>
+                <p className="text-xs text-ink-muted">
+                  Signed in as {user.email || "Google user"}
+                </p>
               </div>
             </div>
 
             <button
               type="button"
-              onClick={() => signOutAccount()}
+              onClick={() => signOutSession()}
               aria-label="Sign out"
-              className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-full bg-forest text-white font-semibold text-sm hover:bg-moss transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-full bg-forest text-white font-semibold text-sm hover:bg-moss transition-colors cursor-pointer shrink-0"
             >
               <SignOutIcon className="w-4 h-4 text-white" />
               <span>Sign Out</span>
@@ -331,12 +370,53 @@ export function LoginView({
           <p className="text-sm text-white/90 leading-snug">
             {isAdminMode
               ? "Sign in to review farmer cases, urgent alerts, and livestock reports."
-              : "Injira muri AgroCares kugira ngo usuzume indwara z'ibihingwa n'amatungo."}
+              : "Log in or sign up to check crop and animal diseases."}
           </p>
         </div>
 
         <div className="p-5 space-y-4">
           {!isAdminMode && (
+            <div
+              role="tablist"
+              aria-label="Account mode"
+              className="grid grid-cols-2 gap-1.5 p-1 rounded-full bg-oat border border-sand-border"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authTab === "login"}
+                onClick={() => {
+                  setAuthTab("login");
+                  setErrorMsg("");
+                }}
+                className={`min-h-[38px] rounded-full font-display font-bold text-sm transition-colors cursor-pointer ${
+                  authTab === "login"
+                    ? "bg-forest text-white shadow-xs"
+                    : "text-ink-muted hover:text-ink"
+                }`}
+              >
+                Log In
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authTab === "signup"}
+                onClick={() => {
+                  setAuthTab("signup");
+                  setErrorMsg("");
+                }}
+                className={`min-h-[38px] rounded-full font-display font-bold text-sm transition-colors cursor-pointer ${
+                  authTab === "signup"
+                    ? "bg-forest text-white shadow-xs"
+                    : "text-ink-muted hover:text-ink"
+                }`}
+              >
+                Sign Up
+              </button>
+            </div>
+          )}
+
+          {!isAdminMode && authTab === "login" && (
             <div className="grid grid-cols-2 gap-2.5">
               <div className="rounded-2xl bg-oat/70 border border-sand-border p-3 flex items-center gap-2.5">
                 <CropEmblemIcon className="w-7 h-7 shrink-0" />
@@ -359,6 +439,78 @@ export function LoginView({
             </div>
           )}
 
+          {!isAdminMode && authTab === "signup" && (
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <label
+                  htmlFor="signup-name"
+                  className="block font-display font-bold text-xs sm:text-sm text-ink"
+                >
+                  Your Name
+                </label>
+                <input
+                  id="signup-name"
+                  type="text"
+                  maxLength={100}
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  placeholder="Enter your full name"
+                  className="w-full rounded-2xl bg-cream border border-sand-border px-3.5 py-2 text-sm sm:text-[15px] text-ink focus:border-forest focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="block font-display font-bold text-xs sm:text-sm text-ink">
+                  What do you farm?
+                </span>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { key: "crop" as const, label: "Umuhinzi" },
+                      { key: "animal" as const, label: "Umworozi" },
+                      { key: "both" as const, label: "Byombi" },
+                    ]
+                  ).map((option) => {
+                    const selected = farmerType === option.key;
+                    return (
+                      <button
+                        key={option.key}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => setFarmerType(option.key)}
+                        className={`min-h-[38px] px-2 py-1.5 rounded-xl border text-xs sm:text-sm font-display font-bold transition-colors cursor-pointer ${
+                          selected
+                            ? "bg-forest border-forest text-white"
+                            : "bg-cream border-sand-border text-ink hover:bg-oat"
+                        }`}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="signup-district"
+                  className="block font-display font-bold text-xs sm:text-sm text-ink"
+                >
+                  District / Sector (Optional)
+                </label>
+                <input
+                  id="signup-district"
+                  type="text"
+                  maxLength={80}
+                  value={district}
+                  onChange={(e) => setDistrict(e.target.value)}
+                  placeholder="Enter district or sector"
+                  className="w-full rounded-2xl bg-cream border border-sand-border px-3.5 py-2 text-sm sm:text-[15px] text-ink focus:border-forest focus:outline-none"
+                />
+              </div>
+            </div>
+          )}
+
           {errorMsg && (
             <div
               role="alert"
@@ -368,7 +520,7 @@ export function LoginView({
             </div>
           )}
 
-          <div className="pt-1 flex justify-center">
+          <div className="pt-1 flex flex-col items-center gap-2">
             <button
               type="button"
               disabled={busy}
@@ -384,6 +536,14 @@ export function LoginView({
                 {isAdminMode ? "Sign in with Google" : "Continue with Google"}
               </span>
             </button>
+
+            {!isAdminMode && (
+              <p className="text-xs text-ink-muted text-center">
+                {authTab === "login"
+                  ? "New farmer? Switch to Sign Up above to create your profile."
+                  : "Continue with Google to finish creating your AgroCares account."}
+              </p>
+            )}
           </div>
         </div>
       </div>
